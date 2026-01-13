@@ -241,8 +241,15 @@ function require_login(bool $recheckAdmin = true): void {
         exit;
     }
 
+    // Enforce admin-only sessions even if someone tampers with session data.
+    if (empty($_SESSION['pt_is_admin'])) {
+        session_destroy();
+        header('Location: /login.php', true, 302);
+        exit;
+    }
+
     if ($recheckAdmin) {
-        // Re-check every N seconds to avoid trusting a stale session flag forever.
+        // Re-check admin status every N seconds.
         $ttl = env_int('ACCOUNT_RECHECK_TTL', 300); // 5 minutes default
         $last = (int)($_SESSION['pt_account_checked_at'] ?? 0);
 
@@ -251,11 +258,20 @@ function require_login(bool $recheckAdmin = true): void {
                 $key = (string)$_SESSION['pt_api_key'];
                 $me = pt_request('GET', '/api/client/account', $key);
                 $attrs = $me['attributes'] ?? [];
-                $_SESSION['pt_is_admin'] = (bool)($attrs['admin'] ?? false);
+                $isAdmin = (bool)($attrs['admin'] ?? false);
+
+                if (!$isAdmin) {
+                    // If admin revoked, immediately kill session.
+                    log_error('Admin check failed (revoked)', ['user' => ($_SESSION['pt_user_label'] ?? '')]);
+                    session_destroy();
+                    header('Location: /login.php', true, 302);
+                    exit;
+                }
+
+                $_SESSION['pt_is_admin'] = true;
                 $_SESSION['pt_user_label'] = ($attrs['username'] ?? 'user') . ' / ' . ($attrs['email'] ?? '');
                 $_SESSION['pt_account_checked_at'] = time();
             } catch (Throwable $e) {
-                // If key invalid/expired, force logout.
                 log_error('Account recheck failed', ['error' => $e->getMessage()]);
                 session_destroy();
                 header('Location: /login.php', true, 302);
