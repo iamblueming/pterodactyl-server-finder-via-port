@@ -29,7 +29,7 @@ $userLabel = (string)($_SESSION['pt_user_label'] ?? '');
 <body>
   <div class="top">
     <div>
-      <h1>PT Port Finder</h1>
+      <h1>aebb port direct</h1>
       <div class="small">Signed in as: <?= htmlspecialchars($userLabel, ENT_QUOTES) ?><?= $isAdmin ? ' (admin)' : '' ?></div>
     </div>
     <div><a href="/logout.php">Logout</a></div>
