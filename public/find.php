@@ -19,84 +19,70 @@ if ($mode === 'admin' && !$isAdmin) {
     warning_and_close('Admin access required.', 2);
 }
 
-$key = (string)$_SESSION['pt_api_key'];
-
 try {
-    $foundIdentifier = null;
-    $foundInternalId = null;
+    $perPage = env_int('APP_SERVERS_PER_PAGE', 100);
+    $perPage = max(1, min($perPage, 200)); // keep sane
+    $maxPages = env_int('MAX_SCAN_PAGES', 200);
 
-    // Scan all pages for allocations matching the port
-    $page = 1;
-    $maxPages = env_int('MAX_SCAN_PAGES', 100); // increase if you have a lot of servers
+    $foundIdentifier = null; // e.g., 0f6130af
+    $foundServerId   = null; // numeric ID used by /admin/servers/view/{id}
 
-    while ($page <= $maxPages) {
-        $query = [
-            'include' => 'allocations',
-            'page'    => $page,
-        ];
+    for ($page = 1; $page <= $maxPages; $page++) {
+        $resp = pt_app_request('GET', '/api/application/servers', [
+            'include'  => 'allocations',
+            'per_page' => $perPage,
+            'page'     => $page,
+        ]);
 
-        /**
-         * NOTE:
-         * Some panels do NOT support `type=admin-all` on the client endpoint.
-         * If yours does not, remove this block.
-         */
-        if ($isAdmin) {
-            $query['type'] = 'admin-all';
-        }
-
-        $resp = pt_request('GET', '/api/client', $key, $query);
         $servers = $resp['data'] ?? [];
 
         foreach ($servers as $srv) {
             $attrs = $srv['attributes'] ?? [];
-            $rels  = $attrs['relationships'] ?? [];
+            $identifier = (string)($attrs['identifier'] ?? '');
+            $serverId   = (string)($attrs['id'] ?? '');
+
+            // allocations relationship: attributes.relationships.allocations.data[*].attributes.port
+            $rels = $attrs['relationships'] ?? [];
             $allocs = $rels['allocations']['data'] ?? [];
 
             foreach ($allocs as $a) {
                 $aport = (int)($a['attributes']['port'] ?? 0);
                 if ($aport === $port) {
-                    $foundIdentifier = (string)($attrs['identifier'] ?? '');
-                    $foundInternalId = (string)($attrs['internal_id'] ?? '');
+                    $foundIdentifier = $identifier;
+                    $foundServerId   = $serverId;
                     break 3;
                 }
             }
         }
 
-        // Stop if no more pages
+        // Stop if we reached the last page
         $pagination = $resp['meta']['pagination'] ?? null;
         if (is_array($pagination)) {
-            $totalPages = (int)($pagination['total_pages'] ?? 1);
+            $totalPages = (int)($pagination['total_pages'] ?? $page);
             if ($page >= $totalPages) break;
         } else {
+            // If meta missing, stop when empty
             if (count($servers) === 0) break;
         }
-
-        $page++;
     }
 
-    if (!$foundIdentifier || !$foundInternalId) {
-        // Not allocated / not visible to this key / not found
+    if (!$foundIdentifier || !$foundServerId) {
         warning_and_close("No server found under port {$port}.", 2);
     }
 
     $base = pt_base_url();
     $url = ($mode === 'admin')
-        ? ($base . '/admin/servers/view/' . rawurlencode($foundInternalId))
+        ? ($base . '/admin/servers/view/' . rawurlencode($foundServerId))
         : ($base . '/server/' . rawurlencode($foundIdentifier));
 
     header('Location: ' . $url, true, 302);
     exit;
 
 } catch (Throwable $e) {
-    // Do not leak internals; log and show a friendly error that also closes.
-    log_error('find.php failed', ['error' => $e->getMessage(), 'mode' => $mode, 'port' => $port]);
+    log_error('find.php (application scan) failed', ['error' => $e->getMessage(), 'mode' => $mode, 'port' => $port]);
     warning_and_close('An internal error occurred. Please try again.', 2);
 }
 
-/**
- * Shows a simple warning page in the new tab and closes it after N seconds.
- * Note: window.close() generally works when the tab was opened via user action (your "Go" button).
- */
 function warning_and_close(string $message, int $seconds): void {
     $seconds = max(1, min($seconds, 10));
     $safe = htmlspecialchars($message, ENT_QUOTES);
@@ -122,7 +108,6 @@ function warning_and_close(string $message, int $seconds): void {
     echo '<script>
         setTimeout(function(){
             try { window.close(); } catch(e) {}
-            // If browser blocks window.close(), redirect to a blank page to reduce clutter
             setTimeout(function(){ location.href = "about:blank"; }, 200);
         }, ' . ($seconds * 1000) . ');
     </script>';

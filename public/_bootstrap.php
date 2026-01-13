@@ -275,3 +275,54 @@ function user_error_response(int $status, string $publicMessage, ?Throwable $e =
     }
     exit($publicMessage);
 }
+
+function pt_app_api_key(): string {
+    $k = env_str('PT_APP_API_KEY', '');
+    if ($k === '') {
+        http_response_code(500);
+        exit('PT_APP_API_KEY is not set');
+    }
+    return $k;
+}
+
+function pt_app_request(string $method, string $path, array $query = []): array {
+    $url = pt_base_url() . $path;
+    if (!empty($query)) {
+        $url .= (str_contains($url, '?') ? '&' : '?') . http_build_query($query);
+    }
+
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_HTTPHEADER => [
+            'Authorization: Bearer ' . pt_app_api_key(),
+            'Accept: application/json',
+        ],
+        CURLOPT_TIMEOUT => 15,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_SSL_VERIFYPEER => verify_ssl(),
+        CURLOPT_SSL_VERIFYHOST => verify_ssl() ? 2 : 0,
+    ]);
+
+    $body = curl_exec($ch);
+    $err  = curl_error($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+
+    if ($body === false) {
+        throw new RuntimeException('cURL error: ' . $err);
+    }
+
+    $json = json_decode($body, true);
+    if (!is_array($json)) {
+        throw new RuntimeException("Invalid JSON from panel (HTTP $code)");
+    }
+
+    if ($code < 200 || $code >= 300) {
+        $detail = $json['errors'][0]['detail'] ?? ('HTTP ' . $code);
+        throw new RuntimeException('Panel API error: ' . $detail);
+    }
+
+    return $json;
+}
